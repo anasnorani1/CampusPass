@@ -499,6 +499,17 @@ app.post('/api/scan', requireRole('gate', 'admin'), async (req, res) => {
     throw error;
   }
 });
+app.get('/api/scans', requireRole('gate', 'admin'), async (req, res) => {
+  const ownScansOnly = req.user.role !== 'admin';
+  const rows = await db.many(`SELECT s.scanned_at, b.event_title, b.buyer_name, b.cms_id, u.full_name AS scanned_by
+    FROM scans s
+    JOIN bookings b ON b.ticket_token=s.ticket_token
+    LEFT JOIN users u ON u.id=s.scanned_by
+    ${ownScansOnly ? 'WHERE s.scanned_by=?' : ''}
+    ORDER BY s.scanned_at DESC
+    LIMIT 200`, ownScansOnly ? [req.user.id] : []);
+  res.json(rows);
+});
 app.get('/api/tickets/:token/qr', async (req, res) => {
   const booking = await db.one("SELECT ticket_token FROM bookings WHERE ticket_token=? AND status='approved'", [req.params.token]);
   if (!booking) return res.status(404).json({ error: 'Verified ticket not found.' });
