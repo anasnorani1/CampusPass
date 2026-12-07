@@ -26,8 +26,11 @@ app.use((req, res, next) => {
   if (req.path.startsWith('/api/')) res.setHeader('Cache-Control', 'no-store');
   next();
 });
-const proofUpload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 5 * 1024 * 1024, files: 1 } });
-const csvUpload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 5 * 1024 * 1024, files: 1 } });
+// Vercel rejects function request bodies above 4.5 MB before they reach Express.
+// Leave room for multipart boundaries and form fields by capping uploaded files at 3 MiB.
+const MAX_UPLOAD_BYTES = 3 * 1024 * 1024;
+const proofUpload = multer({ storage: multer.memoryStorage(), limits: { fileSize: MAX_UPLOAD_BYTES, files: 1 } });
+const csvUpload = multer({ storage: multer.memoryStorage(), limits: { fileSize: MAX_UPLOAD_BYTES, files: 1 } });
 
 async function initialize() {
   if (!initialization) initialization = (async () => {
@@ -288,7 +291,7 @@ app.post('/api/bookings', proofUpload.single('proof'), async (req, res) => {
   if (!event || !text(name, 100) || !text(cmsId, 30) || !text(phone, 30) || !validEmail(email) || !['Standard', 'Student'].includes(ticketType) || !text(transactionId, 100)) {
     return res.status(400).json({ error: 'Enter valid event, name, CMS ID, phone, email and transaction reference.' });
   }
-  if (!req.file) return res.status(400).json({ error: 'Upload a payment screenshot as PNG, JPG or PDF (maximum 5 MB).' });
+  if (!req.file) return res.status(400).json({ error: 'Upload a payment screenshot as PNG, JPG or PDF (maximum 3 MB).' });
   const fileType = proofType(req.file.buffer);
   if (!fileType) return res.status(400).json({ error: 'The uploaded file is not a valid PNG, JPG or PDF.' });
   const accessToken = newToken('CP-ACCESS');
@@ -518,7 +521,7 @@ app.use((error, _req, res, _next) => {
   console.error(error);
   const rawStatus = error.status || error.statusCode || 500;
   const status = [400, 401, 403, 404, 409, 413, 429].includes(rawStatus) ? rawStatus : 500;
-  const message = status === 413 ? 'Uploaded file exceeds the 5 MB limit.'
+  const message = status === 413 ? 'Upload is too large. Keep the file under 3 MB and try again.'
     : status === 400 ? 'The request body must contain valid data.'
       : status === 409 ? 'The record changed or is no longer available.'
         : 'The request could not be completed. Please try again.';
