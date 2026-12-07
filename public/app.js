@@ -97,28 +97,30 @@ function formError(form,message){let output=form.querySelector('[role="alert"]')
 function formDataObject(form){return Object.fromEntries(new FormData(form).entries())}
 document.addEventListener('submit',async e=>{
   const form=e.target;
-  if(form.id==='login-form'){
+  // The event form has a hidden control named "id", which can shadow form.id.
+  const formId=form.getAttribute('id');
+  if(formId==='login-form'){
     e.preventDefault();try{const out=await api('/api/login',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(formDataObject(form))});sessionUser=out.user;location.hash=sessionUser.role==='admin'?'#admin':sessionUser.role==='marketing'?'#marketing':'#scanner'}catch(error){formError(form,error.message)}return;
   }
-  if(form.id==='booking-form'){
+  if(formId==='booking-form'){
     e.preventDefault();const proof=form.elements.namedItem('proof').files[0];if(proof&&proof.size>3*1024*1024){formError(form,'This file is over 3 MB. Compress the image or choose a smaller file, then submit again.');return}try{const out=await api('/api/bookings',{method:'POST',body:new FormData(form)});const keys=JSON.parse(sessionStorage.getItem('campuspass-ticket-access')||'[]');keys.push(out.accessToken);sessionStorage.setItem('campuspass-ticket-access',JSON.stringify(keys.slice(-30)));sessionStorage.setItem('campuspass-last-booking',JSON.stringify({id:out.id}));location.hash='#confirmation'}catch(error){formError(form,error.message)}return;
   }
-  if(form.id==='counter-form'){
+  if(formId==='counter-form'){
     e.preventDefault();const data=formDataObject(form);try{lastCounterTicket=await api('/api/counter-sales',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(data)});location.hash='#marketing'}catch(error){formError(form,error.message)}return;
   }
-  if(form.id==='scan-form'){
+  if(formId==='scan-form'){
     e.preventDefault();let result;const ticketToken=new FormData(form).get('token').trim();try{result=await api('/api/scan',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({token:ticketToken})})}catch(error){result={state:error.message.includes('already been scanned')?'duplicate':'invalid',message:error.message}}const box=document.querySelector('#scan-result');box.className=`scan-result result-${result.state}`;box.textContent=`${result.state.toUpperCase()} — ${result.message}${result.name?` · ${result.name} · CMS ${result.cmsId}`:''}${result.event?` · ${result.event}`:''}`;return;
   }
-  if(form.id==='event-form'){
+  if(formId==='event-form'){
     e.preventDefault();const data=formDataObject(form),id=data.id;delete data.id;data.price=Number(data.price);data.ticketLimit=Number(data.ticketLimit);const title=data.title;const submit=form.querySelector('[type="submit"]');submit.disabled=true;submit.textContent=id?'SAVING CHANGES…':'SAVING EVENT…';try{await api(id?`/api/events/${encodeURIComponent(id)}`:'/api/events',{method:id?'PATCH':'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(data)});eventNotice={type:'success',message:`${id?'Event updated':'Event created'}: “${title}”. It is listed below under Current Events.`};await refreshAdminEvents();await refreshEvents();render()}catch(error){eventNotice={type:'error',message:`Event was not saved: ${error.message}`};formError(form,eventNotice.message);submit.disabled=false;submit.textContent=id?'SAVE CHANGES ↗':'SAVE EVENT ↗'}return;
   }
-  if(form.id==='bank-form'){
+  if(formId==='bank-form'){
     e.preventDefault();try{const out=await api('/api/bank-records/import',{method:'POST',body:new FormData(form)});document.querySelector('#bank-result').innerHTML=`<div class="callout">Imported ${out.imported} records · ${out.matched} matched · ${out.unmatched} amount mismatches. Review pending bookings before issuing passes.</div>`;form.reset()}catch(error){formError(form,error.message)}return;
   }
-  if(form.id==='staff-form'){
+  if(formId==='staff-form'){
     e.preventDefault();const fd=new FormData(form),data=Object.fromEntries(fd.entries());data.eventIds=fd.getAll('eventIds');try{await api('/api/users',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(data)});form.reset();usersCache=await api('/api/users');render()}catch(error){formError(form,error.message)}return;
   }
-  if(form.id==='settlement-form'){
+  if(formId==='settlement-form'){
     e.preventDefault();const data=formDataObject(form);data.sellerId=Number(data.sellerId);data.amount=Number(data.amount);try{await api('/api/settlements',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(data)});form.reset();alert('Cash handover recorded.');render()}catch(error){formError(form,error.message)}
   }
 });
