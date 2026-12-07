@@ -13,7 +13,7 @@ let lastCounterTicket=null;
 const esc = s => String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const loadBookings=()=>bookingCache;
 const saveBookings=v=>{bookingCache=v};
-async function api(url,options={}){const response=await fetch(url,options);const data=await response.json().catch(()=>({}));if(!response.ok)throw new Error(data.error||`Request failed (${response.status})`);return data}
+async function api(url,options={}){const response=await fetch(url,options);const data=await response.json().catch(()=>({}));if(!response.ok)throw Object.assign(new Error(data.error||data.message||`Request failed (${response.status})`),{status:response.status,state:data.state});return data}
 async function refreshBookings(){bookingCache=await api('/api/bookings')}
 async function refreshEvents(){events=await api('/api/events');return events}
 async function refreshAdminEvents(){adminEvents=await api('/api/admin/events');return adminEvents}
@@ -109,7 +109,7 @@ document.addEventListener('submit',async e=>{
     e.preventDefault();const data=formDataObject(form);try{lastCounterTicket=await api('/api/counter-sales',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(data)});location.hash='#marketing'}catch(error){formError(form,error.message)}return;
   }
   if(formId==='scan-form'){
-    e.preventDefault();let result;const ticketToken=new FormData(form).get('token').trim();try{result=await api('/api/scan',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({token:ticketToken})})}catch(error){result={state:error.message.includes('already been scanned')?'duplicate':'invalid',message:error.message}}const box=document.querySelector('#scan-result');box.className=`scan-result result-${result.state}`;box.textContent=`${result.state.toUpperCase()} — ${result.message}${result.name?` · ${result.name} · CMS ${result.cmsId}`:''}${result.event?` · ${result.event}`:''}`;return;
+    e.preventDefault();let result;const ticketToken=new FormData(form).get('token').trim();try{result=await api('/api/scan',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({token:ticketToken})})}catch(error){result={state:error.state||(error.message.includes('already been scanned')?'duplicate':'invalid'),message:error.message}}const box=document.querySelector('#scan-result');box.className=`scan-result result-${result.state}`;box.textContent=`${result.state.toUpperCase()} — ${result.message}${result.name?` · ${result.name} · CMS ${result.cmsId}`:''}${result.event?` · ${result.event}`:''}`;return;
   }
   if(formId==='event-form'){
     e.preventDefault();const data=formDataObject(form),id=data.id;delete data.id;data.price=Number(data.price);data.ticketLimit=Number(data.ticketLimit);const title=data.title;const submit=form.querySelector('[type="submit"]');submit.disabled=true;submit.textContent=id?'SAVING CHANGES…':'SAVING EVENT…';try{await api(id?`/api/events/${encodeURIComponent(id)}`:'/api/events',{method:id?'PATCH':'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(data)});eventNotice={type:'success',message:`${id?'Event updated':'Event created'}: “${title}”. It is listed below under Current Events.`};await refreshAdminEvents();await refreshEvents();render()}catch(error){eventNotice={type:'error',message:`Event was not saved: ${error.message}`};formError(form,eventNotice.message);submit.disabled=false;submit.textContent=id?'SAVE CHANGES ↗':'SAVE EVENT ↗'}return;
