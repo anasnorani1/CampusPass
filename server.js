@@ -10,6 +10,7 @@ const proofStorage = require('./lib/proof-storage');
 
 const app = express();
 const PORT = Number(process.env.PORT) || 3000;
+let initialization;
 const sessions = new Map();
 const loginFailures = new Map();
 const SESSION_TTL = 8 * 60 * 60 * 1000;
@@ -24,6 +25,21 @@ app.disable('x-powered-by');
 app.use(express.json({ limit: '40kb' }));
 const proofUpload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 5 * 1024 * 1024, files: 1 } });
 const csvUpload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 5 * 1024 * 1024, files: 1 } });
+
+async function initialize() {
+  if (!initialization) initialization = (async () => {
+    await db.ready;
+    for (const row of DEFAULT_EVENTS) {
+      await db.run(`INSERT INTO events(id,title,category,starts_at,venue,price,ticket_limit,organization,description,payment_details)
+        VALUES(?,?,?,?,?,?,?,?,?,?) ON CONFLICT(id) DO NOTHING`, row);
+    }
+  })();
+  return initialization;
+}
+
+app.use(async (_req, _res, next) => {
+  try { await initialize(); next(); } catch (error) { next(error); }
+});
 
 const text = (value, max = 160) => typeof value === 'string' && value.trim().length > 0 && value.trim().length <= max;
 const validEmail = value => text(value, 254) && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(value.trim());
@@ -107,7 +123,7 @@ async function decorateEvents(rows) {
 }
 
 app.get('/', async (_req, res) => {
-  const file = await fs.readFile(path.join(__dirname, 'public', 'index.html'), 'utf8');
+  const file = await fs.readFile(path.join(__dirname, 'views', 'index.html'), 'utf8');
   const rows = await db.many("SELECT * FROM events WHERE status='open' ORDER BY starts_at");
   const initial = await decorateEvents(rows);
   const bootstrap = `<script>window.CAMPUSPASS_BOOTSTRAP_EVENTS=${JSON.stringify(initial).replace(/</g, '\\u003c')};</script>`;
@@ -507,11 +523,7 @@ app.use((error, _req, res, _next) => {
 });
 
 async function start() {
-  await db.ready;
-  for (const row of DEFAULT_EVENTS) {
-    await db.run(`INSERT INTO events(id,title,category,starts_at,venue,price,ticket_limit,organization,description,payment_details)
-      VALUES(?,?,?,?,?,?,?,?,?,?) ON CONFLICT(id) DO NOTHING`, row);
-  }
+  await initialize();
   const server = app.listen(PORT, () => console.log(`CampusPass running at http://localhost:${PORT}`));
   const shutdown = async () => {
     server.close(async () => { await db.close(); process.exit(0); });
@@ -520,7 +532,11 @@ async function start() {
   process.once('SIGINT', shutdown);
 }
 
-start().catch(error => {
-  console.error('CampusPass failed to start:', error.message);
-  process.exit(1);
-});
+module.exports = app;
+
+if (require.main === module) {
+  start().catch(error => {
+    console.error('CampusPass failed to start:', error.message);
+    process.exit(1);
+  });
+}

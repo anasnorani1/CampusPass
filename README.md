@@ -41,6 +41,10 @@ Add these variables in Render:
 
 Use the Render Environment page's secret input for credentials. The `.env.example` contains placeholders only.
 
+### Vercel hosting
+
+This repository is also prepared for Vercel's Node/Express deployment: `server.js` exports the Express app, the HTML template is kept outside the `public/` static directory so the home page can load database-backed events, and the QR scanner library is served as a static asset. Import the private GitHub repository into a Vercel Hobby project (free for personal, non-commercial use). Choose the `feature/supabase-persistence` branch until it is merged to `main`, then add the five Supabase variables above in Project Settings → Environment Variables for Production and Preview. Keep the Vercel project on Hobby; do not enable a paid plan. Supabase Free may pause after inactivity, so open its dashboard before a demo if the service is asleep.
+
 ## Configure email delivery
 
 Ticket and rejection emails are sent when SMTP environment variables are configured. Copy `.env.example` to `.env`, edit it, and load the values with `. ./.env` in the terminal before starting Node (Node does not automatically load `.env` in this project). Use a trusted SMTP provider and keep credentials private. Without configuration, email status is recorded as `not-configured`; ticket QR codes remain available in the app.
