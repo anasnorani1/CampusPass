@@ -11,7 +11,6 @@ const proofStorage = require('./lib/proof-storage');
 const app = express();
 const PORT = Number(process.env.PORT) || 3000;
 let initialization;
-const sessions = new Map();
 const loginFailures = new Map();
 const SESSION_TTL = 8 * 60 * 60 * 1000;
 const DEFAULT_EVENTS = [
@@ -23,6 +22,10 @@ const DEFAULT_EVENTS = [
 
 app.disable('x-powered-by');
 app.use(express.json({ limit: '40kb' }));
+app.use((req, res, next) => {
+  if (req.path.startsWith('/api/')) res.setHeader('Cache-Control', 'no-store');
+  next();
+});
 const proofUpload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 5 * 1024 * 1024, files: 1 } });
 const csvUpload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 5 * 1024 * 1024, files: 1 } });
 
@@ -69,12 +72,9 @@ const getUserById = async id => {
 };
 async function currentUser(req) {
   const token = getCookie(req).cp_session;
-  const session = sessions.get(token);
-  if (!session || session.expires < Date.now()) {
-    sessions.delete(token);
-    return null;
-  }
-  return getUserById(session.userId);
+  if (!token) return null;
+  const session = await db.one('SELECT user_id FROM sessions WHERE token_hash=? AND expires_at>?', [digest(token), new Date().toISOString()]);
+  return session ? getUserById(session.user_id) : null;
 }
 const requireRole = (...roles) => async (req, res, next) => {
   try {
@@ -195,13 +195,16 @@ app.post('/api/login', async (req, res) => {
   }
   loginFailures.delete(ip);
   const sessionToken = randomBytes(32).toString('base64url');
-  sessions.set(sessionToken, { userId: Number(user.id), expires: Date.now() + SESSION_TTL });
+  const expiresAt = new Date(Date.now() + SESSION_TTL).toISOString();
+  await db.run('DELETE FROM sessions WHERE expires_at<=?', [new Date().toISOString()]);
+  await db.run('INSERT INTO sessions(token_hash,user_id,expires_at) VALUES(?,?,?)', [digest(sessionToken), Number(user.id), expiresAt]);
   const secure = process.env.NODE_ENV === 'production' ? '; Secure' : '';
   res.setHeader('Set-Cookie', `cp_session=${encodeURIComponent(sessionToken)}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${SESSION_TTL / 1000}${secure}`);
   res.json({ user: { id: Number(user.id), email: user.email, name: user.full_name, role: user.role } });
 });
 app.post('/api/logout', async (req, res) => {
-  sessions.delete(getCookie(req).cp_session);
+  const token = getCookie(req).cp_session;
+  if (token) await db.run('DELETE FROM sessions WHERE token_hash=?', [digest(token)]);
   res.setHeader('Set-Cookie', 'cp_session=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0');
   res.json({ ok: true });
 });
