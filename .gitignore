@@ -1,0 +1,11 @@
+node_modules/
+edge-*/
+campuspass.sqlite
+campuspass.sqlite-shm
+campuspass.sqlite-wal
+*.sqlite-journal
+.env
+uploads/
+private_uploads/
+.env.local
+.env.production

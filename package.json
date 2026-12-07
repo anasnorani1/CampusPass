@@ -1,0 +1,22 @@
+{
+  "name": "campuspass",
+  "version": "1.0.0",
+  "private": true,
+  "description": "CampusPass NUST event discovery, booking and verified entry project",
+  "main": "server.js",
+  "engines": {
+    "node": ">=22.5.0"
+  },
+  "scripts": {
+    "start": "node server.js",
+    "setup:demo": "node scripts/setup-demo-accounts.js",
+    "test": "node --test"
+  },
+  "dependencies": {
+    "express": "^5.1.0",
+    "html5-qrcode": "^2.3.8",
+    "multer": "^2.5.0",
+    "nodemailer": "^10.6.2",
+    "qrcode": "^1.5.4"
+  }
+}
