@@ -1,6 +1,6 @@
 # CampusPass
 
-CampusPass is a NUST event discovery and verified-entry project. It includes a responsive browser application, an Express API, and SQLite persistence. The implemented workflow covers public event discovery, buyer payment-proof submission, admin review and CSV bank matching, marketing counter sales and cash settlement, and gate QR validation.
+CampusPass is a NUST event discovery and verified-entry project. It includes a responsive browser application, an Express API, SQLite for local development, and optional Supabase Postgres and private Storage for hosted persistence. The implemented workflow covers public event discovery, buyer payment-proof submission, admin review and CSV bank matching, marketing counter sales and cash settlement, and gate QR validation.
 
 ## Run locally
 
@@ -11,7 +11,7 @@ npm install
 npm start
 ```
 
-Open <http://localhost:3000>. The first server launch creates `campuspass.sqlite`, the schema, and four sample events. For a fresh demonstration database, stop the server and run:
+Open <http://localhost:3000>. Without `DATABASE_URL`, the first server launch creates `campuspass.sqlite`, the schema, and four sample events. For a fresh local demonstration database, stop the server and run:
 
 ```sh
 npm run setup:demo
@@ -20,6 +20,26 @@ npm run setup:demo
 The setup command creates an admin, marketing, and gate account with random one-time passwords, then prints the credentials in the terminal. Save them before closing the terminal. Re-running the command leaves existing accounts and passwords unchanged. Admins can create more staff accounts from the Staff page.
 
 Staff sign-in is available at <http://localhost:3000/#login>. The buyer experience does not require an account. `npm test` runs the database-backed API integration flow using isolated temporary data.
+
+## Free hosted persistence (Supabase + Render)
+
+The Render Free filesystem is temporary, so do not use it for the production database or payment proofs. Supabase Free provides Postgres and Storage; its free project can pause after a period of inactivity. The app uses Postgres whenever `DATABASE_URL` is set, and keeps uploaded proofs in the private Supabase bucket when storage is configured.
+
+In Supabase, copy the **Session pooler** connection string from **Connect** (port 5432) into Render as `DATABASE_URL`. Add `SUPABASE_URL` from Project Settings → API, and a server-side `SUPABASE_SECRET_KEY` (`sb_secret_...`) from the API keys page. Set `SUPABASE_STORAGE_BUCKET=payment-proofs` and `CAMPUSPASS_STORAGE=supabase`. Keep the bucket private and restrict uploads to PNG, JPG/JPEG, and PDF with a 5 MB limit. Never put the database password or secret key in browser code, Git, or chat. Set all values under the Render service's Environment settings; no persistent Render disk or paid plan is needed.
+
+The app creates its tables and sample events on first startup. Create the first production admin locally with the Supabase `DATABASE_URL` and admin values in your shell environment, using `npm run create:admin`. Do not use the demo account generator against production. After adding the environment values in Render, deploy the feature branch only after reviewing it, then check `/api/health` reports `supabase-postgres` and verify an uploaded proof remains available after a service restart.
+
+Add these variables in Render:
+
+| Variable | Value |
+|---|---|
+| `DATABASE_URL` | Supabase Session pooler connection string |
+| `SUPABASE_URL` | Supabase Project URL |
+| `SUPABASE_SECRET_KEY` | Supabase server-side secret key |
+| `SUPABASE_STORAGE_BUCKET` | `payment-proofs` |
+| `CAMPUSPASS_STORAGE` | `supabase` |
+
+Use the Render Environment page's secret input for credentials. The `.env.example` contains placeholders only.
 
 ## Configure email delivery
 
@@ -73,10 +93,11 @@ Upload a CSV containing `transaction_id` and `amount` headers; `date` is optiona
 - `public/` — app, styles, locally hosted fonts
 - `server.js` — API, authentication, persistence, ticket and email logic
 - `scripts/setup-demo-accounts.js` — generates one-time local demo credentials
+- `scripts/create-admin.js` — creates the first administrator for a configured database
 - `tests/server.test.js` — API integration workflow
 - `audit/` and `screenshots/` — project evidence and design captures
 
-The implementation report maps all 17 proposal SRS functional requirements, records scope limits, includes desktop and mobile page evidence, the data model, test matrix, performance/accessibility audit scores, and the proposal's contribution allocations. Confirm the contribution allocations against actual work before submission. The workspace has no shared Git history or remote URL, so repository/commit evidence still needs to come from the group repository.
+The implementation report maps all 17 proposal SRS functional requirements, records scope limits, includes desktop and mobile page evidence, the data model, test matrix, performance/accessibility audit scores, and the proposal's contribution allocations. Confirm the contribution allocations against actual work before submission. The project is being versioned in the private `anasnorani1/CampusPass` repository.
 
 ## Run and reset notes
 

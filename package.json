@@ -10,13 +10,16 @@
   "scripts": {
     "start": "node server.js",
     "setup:demo": "node scripts/setup-demo-accounts.js",
+    "create:admin": "node scripts/create-admin.js",
     "test": "node --test"
   },
   "dependencies": {
+    "@supabase/supabase-js": "^2.120.0",
     "express": "^5.1.0",
     "html5-qrcode": "^2.3.8",
     "multer": "^2.5.0",
     "nodemailer": "^10.6.2",
+    "pg": "^8.23.1",
     "qrcode": "^1.5.4"
   }
 }
