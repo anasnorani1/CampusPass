@@ -49,7 +49,30 @@ This repository is also prepared for Vercel's Node/Express deployment: `server.j
 
 Ticket and rejection emails are sent when SMTP environment variables are configured. Copy `.env.example` to `.env`, edit it, and load the values with `. ./.env` in the terminal before starting Node (Node does not automatically load `.env` in this project). Use a trusted SMTP provider and keep credentials private. Without configuration, email status is recorded as `not-configured`; ticket QR codes remain available in the app.
 
-Payment instructions belong to each event and are editable by an admin. The sample events intentionally contain no real account or wallet details. Configure verified instructions before accepting payments. CampusPass does not process payment itself.
+Payment instructions belong to each event and are editable by an admin. The sample events intentionally contain no real account or wallet details. CampusPass supports the existing manual proof-and-review workflow and an optional Safepay hosted card checkout in **sandbox mode only**. The card number and security code are entered on Safepay, never sent through CampusPass. A verified Safepay webhook and server-side status check are required before a QR ticket is issued.
+
+### Test card checkout (Safepay sandbox)
+
+Create a free Safepay sandbox account, then add `SAFEPAY_PUBLIC_KEY`, `SAFEPAY_SECRET_KEY`, and `SAFEPAY_WEBHOOK_SECRET` in Vercel → Project → Settings → Environment Variables. Set `CAMPUSPASS_BASE_URL` to the deployed site URL. Do not use production keys; this implementation deliberately uses Safepay's sandbox API host. In the Safepay **sandbox** dashboard, add a webhook endpoint:
+
+```text
+https://campus-pass-kohl.vercel.app/api/webhooks/safepay
+```
+
+Subscribe it to `payment.succeeded` and `payment.failed`. Copy that endpoint's shared secret into `SAFEPAY_WEBHOOK_SECRET`. Redeploy after setting the variables.
+
+Safepay's published sandbox cards include:
+
+| Scenario | Card number |
+|---|---|
+| Visa success | `4111 1111 1111 1111` |
+| Mastercard success | `5555 5555 5555 4444` |
+| Visa 3-D Secure success | `4456 5300 0000 1096` |
+| Mastercard 3-D Secure success | `5200 0000 0000 1096` |
+| Visa authentication failure | `4456 5300 0000 1104` |
+| Mastercard authentication failure | `5200 0000 0000 1104` |
+
+For sandbox cards, use any future expiry and CVV `123`. These are test values only and must never be entered in a production payment form. See Safepay's [test card reference](https://safepay.alihamas.pk/docs/developers/safepay/test-cards).
 
 ## Main pages
 
