@@ -1,6 +1,6 @@
 # CampusPass
 
-CampusPass is a NUST event discovery and verified-entry project. It includes a responsive browser application, an Express API, SQLite for local development, and optional Supabase Postgres and private Storage for hosted persistence. The implemented workflow covers public event discovery, buyer payment-proof submission, admin review and CSV bank matching, marketing counter sales and cash settlement, and gate QR validation.
+CampusPass is a NUST event discovery and verified-entry project. It includes a responsive browser application, an Express API, SQLite for local development, and optional Supabase Postgres and private Storage for hosted persistence. The implemented workflow covers public event discovery, buyer account sign-up and sign-in, account-linked bookings and ticket dashboards, payment review, Safepay card checkout, staff operations, counter sales, and gate QR validation.
 
 ## Run locally
 
@@ -19,7 +19,7 @@ npm run setup:demo
 
 The setup command creates an admin, marketing, and gate account with random one-time passwords, then prints the credentials in the terminal. Save them before closing the terminal. Re-running the command leaves existing accounts and passwords unchanged. Admins can create more staff accounts from the Staff page.
 
-Staff sign-in is available at <http://localhost:3000/#login>. The buyer experience does not require an account. `npm test` runs the database-backed API integration flow using isolated temporary data.
+Buyer sign-up and sign-in are available at <http://localhost:3000/#account>; booking requires a buyer account. My Tickets and the account dashboard show bookings linked to the signed-in buyer. Staff keep their separate role-based access and can sign in when opening a protected staff page.
 
 ## Free hosted persistence (Supabase + Render)
 
@@ -80,8 +80,10 @@ For sandbox cards, use any future expiry and CVV `123`. These are test values on
 - `/#events` — public event discovery, search and categories
 - `/#event/rang` — sample event details (`rang`, `mehfil`, `makers`, `cup`)
 - `/#book/rang` — booking form and private payment-proof upload
-- `/#confirmation` and `/#tickets` — booking status and buyer-owned QR tickets
-- `/#login` — staff login
+- `/#account` — buyer sign-in and personal dashboard
+- `/#account/signup` — create a buyer account
+- `/#confirmation` and `/#tickets` — booking status and account-owned QR tickets
+- `/#login` — staff login reached from protected staff routes
 - `/#admin` — booking review and event inventory
 - `/#manage-events`, `/#bank`, `/#staff`, `/#settlement` — admin operations
 - `/#marketing` and `/#counter` — seller summary and counter sale
