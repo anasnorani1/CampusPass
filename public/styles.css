@@ -51,3 +51,7 @@ body{overflow-x:hidden}.poster-copy{display:inline-block;max-width:90%;padding:1
 .feature-image .event-poster{background:linear-gradient(140deg,#344137,#8d9b61 58%,#e7b85a)!important;color:#fff}
 .feature-image .poster-sun{background:#e1ec91;mix-blend-mode:screen}
 .feature-image .poster-copy{font-size:clamp(52px,7vw,100px)}
+
+.auth-divider{margin:18px 0;font:10px var(--mono);letter-spacing:.08em;color:#555;text-align:center}
+#buyer-google-signin{width:min(100%,560px);margin:0 auto;background:#fff}
+#buyer-google-signin:hover{background:var(--yellow)}
