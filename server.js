@@ -1,10 +1,11 @@
 const express = require('express');
 const path = require('node:path');
 const fs = require('node:fs/promises');
-const { randomBytes, randomUUID, scryptSync, timingSafeEqual, createHash } = require('node:crypto');
+const { randomBytes, randomUUID, scryptSync, timingSafeEqual, createHash, createHmac } = require('node:crypto');
 const multer = require('multer');
 const nodemailer = require('nodemailer');
 const QRCode = require('qrcode');
+const Safepay = require('@sfpy/node-core');
 const db = require('./lib/database');
 const proofStorage = require('./lib/proof-storage');
 
@@ -21,7 +22,9 @@ const DEFAULT_EVENTS = [
 ];
 
 app.disable('x-powered-by');
-app.use(express.json({ limit: '40kb' }));
+app.use(express.json({ limit: '40kb', verify(req, _res, buffer) {
+  if (req.path === '/api/webhooks/safepay') req.rawBody = Buffer.from(buffer);
+} }));
 app.use((req, res, next) => {
   if (req.path.startsWith('/api/')) res.setHeader('Cache-Control', 'no-store');
   next();
@@ -178,6 +181,133 @@ async function finalizeReview(bookingId, status, note = '') {
   return { status, ticketToken: issuedToken, emailStatus };
 }
 
+function safepayClient() {
+  if (!process.env.SAFEPAY_SECRET_KEY || !process.env.SAFEPAY_PUBLIC_KEY || !process.env.SAFEPAY_WEBHOOK_SECRET) {
+    throw Object.assign(new Error('Card testing is not configured yet. Add the Safepay sandbox keys to the deployment environment.'), { status: 503 });
+  }
+  // Keep this integration locked to the sandbox while the project is being tested.
+  return Safepay(process.env.SAFEPAY_SECRET_KEY, {
+    authType: 'secret', host: 'https://sandbox.api.getsafepay.com'
+  });
+}
+
+function appBaseUrl(req) {
+  const configured = process.env.CAMPUSPASS_BASE_URL || (process.env.VERCEL_URL ? `https://${process.env.VERCEL_URL}` : '');
+  const base = configured || (req.hostname === 'localhost' || req.hostname === '127.0.0.1' ? `${req.protocol}://${req.get('host')}` : '');
+  if (!base) throw Object.assign(new Error('Set CAMPUSPASS_BASE_URL to the public CampusPass URL before starting card checkout.'), { status: 503 });
+  return base.replace(/\/$/, '');
+}
+
+async function completeCardPayment(tracker, amountMinor, currency, orderId) {
+  const payment = await db.one(`SELECT p.*, b.status AS booking_status, b.amount AS booking_amount
+    FROM card_payments p JOIN bookings b ON b.id=p.booking_id WHERE p.tracker_token=?`, [tracker]);
+  if (!payment) return { found: false };
+  if (Number(amountMinor) !== Number(payment.amount_minor) || currency !== payment.currency || String(orderId) !== String(payment.booking_id)) {
+    throw Object.assign(new Error('The payment confirmation did not match the CampusPass order.'), { status: 400 });
+  }
+  if (payment.status === 'paid' || payment.booking_status === 'approved') return { found: true, status: 'paid', bookingId: Number(payment.booking_id) };
+  const token = newToken('CP');
+  const issued = await db.transaction(async tx => {
+    const claimed = await tx.run("UPDATE card_payments SET status='paid',updated_at=CURRENT_TIMESTAMP WHERE tracker_token=? AND status<>'paid' RETURNING booking_id", [tracker]);
+    if (!claimed.changes) return null;
+    const approved = await tx.run("UPDATE bookings SET status='approved',ticket_token=?,bank_match='matched' WHERE id=? AND status='pending' RETURNING id", [token, payment.booking_id]);
+    return approved.changes ? Number(approved.lastInsertRowid) : null;
+  });
+  if (issued) {
+    const booking = await db.one('SELECT * FROM bookings WHERE id=?', [issued]);
+    const emailStatus = await deliverTicket(booking, token, false);
+    await db.run('UPDATE bookings SET email_status=? WHERE id=?', [emailStatus, issued]);
+  }
+  const current = await db.one('SELECT status FROM bookings WHERE id=?', [payment.booking_id]);
+  return { found: true, status: current?.status === 'approved' ? 'paid' : 'pending', bookingId: Number(payment.booking_id) };
+}
+
+app.post('/api/card-checkouts', async (req, res) => {
+  const { eventId, name, cmsId, phone, email } = req.body || {};
+  if (!text(eventId, 80) || !text(name, 100) || !text(cmsId, 30) || !text(phone, 30) || !validEmail(email)) {
+    return res.status(400).json({ error: 'Enter a valid event, name, CMS ID, phone and email.' });
+  }
+  const client = safepayClient();
+  const baseUrl = appBaseUrl(req);
+  const accessToken = newToken('CP-ACCESS');
+  const transactionId = `SAFEPAY-${randomUUID()}`;
+  const bookingId = await db.transaction(async tx => {
+    const event = await tx.one("SELECT * FROM events WHERE id=? AND status='open'" + db.lockClause, [eventId]);
+    if (!event) throw Object.assign(new Error('This event is not available for booking.'), { status: 404 });
+    if (await remainingFor(eventId, tx) < 1) throw Object.assign(new Error('This event has sold out.'), { status: 409 });
+    const row = await tx.run(`INSERT INTO bookings(event_id,event_title,buyer_name,buyer_email,cms_id,phone,ticket_type,amount,transaction_id,buyer_token_hash,payment_method)
+      VALUES(?,?,?,?,?,?,?,?,?,?,?) RETURNING id`, [eventId, event.title, name.trim(), email.trim().toLowerCase(), cmsId.trim(), phone.trim(), 'Standard', Number(event.price), transactionId, digest(accessToken), 'card']);
+    return Number(row.lastInsertRowid);
+  });
+  try {
+    const result = await client.payments.session.setup({
+      merchant_api_key: process.env.SAFEPAY_PUBLIC_KEY,
+      intent: 'CYBERSOURCE', mode: 'payment', entry_mode: 'raw', currency: 'PKR',
+      amount: Number((await db.one('SELECT amount FROM bookings WHERE id=?', [bookingId])).amount) * 100,
+      metadata: { order_id: String(bookingId) }, include_fees: false
+    });
+    const tracker = result?.data?.tracker?.token;
+    if (!tracker) throw new Error('Safepay did not return a payment session. Please try again.');
+    const auth = await client.client.passport.create();
+    const checkoutUrl = client.checkout.createCheckoutUrl({
+      env: 'sandbox', tbt: auth?.data, tracker, source: 'hosted',
+      redirect_url: `${baseUrl}/?payment=return#payment-result`,
+      cancel_url: `${baseUrl}/?payment=cancelled#payment-result`
+    });
+    const amount = await db.one('SELECT amount FROM bookings WHERE id=?', [bookingId]);
+    await db.run(`INSERT INTO card_payments(tracker_token,booking_id,amount_minor,currency,status)
+      VALUES(?,?,?,?, 'pending')`, [tracker, bookingId, Number(amount.amount) * 100, 'PKR']);
+    res.status(201).json({ checkoutUrl, tracker, accessToken, bookingId });
+  } catch (error) {
+    await db.run("UPDATE bookings SET status='rejected',rejection_note='Card checkout could not be started' WHERE id=? AND status='pending'", [bookingId]).catch(() => {});
+    throw error;
+  }
+});
+
+app.get('/api/card-payments/:tracker', async (req, res) => {
+  if (!/^track_[a-zA-Z0-9-]{20,100}$/.test(req.params.tracker)) return res.status(400).json({ error: 'Invalid payment reference.' });
+  const payment = await db.one(`SELECT p.*, b.status AS booking_status FROM card_payments p
+    JOIN bookings b ON b.id=p.booking_id WHERE p.tracker_token=?`, [req.params.tracker]);
+  if (!payment) return res.status(404).json({ error: 'Payment session not found.' });
+  if (payment.status !== 'paid') {
+    const client = safepayClient();
+    const outcome = await client.reporter.payments.fetch(req.params.tracker);
+    const tracker = outcome?.data?.tracker;
+    if (tracker?.state === 'TRACKER_ENDED') {
+      const totals = tracker.purchase_totals || {};
+      const settled = totals.quote_amount || totals.base_amount || {};
+      // This tracker was loaded from our own database mapping, so the mapped booking ID
+      // is authoritative even if Safepay omits metadata from its status response.
+      await completeCardPayment(req.params.tracker, settled.amount, settled.currency, payment.booking_id);
+    } else if (['TRACKER_FAILED','TRACKER_EXPIRED','TRACKER_CANCELLED'].includes(tracker?.state)) {
+      await db.run("UPDATE card_payments SET status='failed',updated_at=CURRENT_TIMESTAMP WHERE tracker_token=? AND status='pending'", [req.params.tracker]);
+    }
+  }
+  const current = await db.one(`SELECT p.status,b.status AS booking_status,b.id AS booking_id FROM card_payments p
+    JOIN bookings b ON b.id=p.booking_id WHERE p.tracker_token=?`, [req.params.tracker]);
+  res.json({ status: current.booking_status === 'approved' ? 'paid' : current.status, bookingId: Number(current.booking_id) });
+});
+
+app.post('/api/webhooks/safepay', async (req, res) => {
+  const secret = process.env.SAFEPAY_WEBHOOK_SECRET;
+  const signature = req.get('X-SFPY-SIGNATURE') || '';
+  if (!secret || !req.rawBody || !/^[a-f0-9]{128}$/i.test(signature)) return res.status(400).json({ error: 'Invalid webhook signature.' });
+  const expected = createHmac('sha512', secret).update(req.rawBody).digest();
+  const received = Buffer.from(signature, 'hex');
+  if (received.length !== expected.length || !timingSafeEqual(received, expected)) return res.status(400).json({ error: 'Invalid webhook signature.' });
+  const event = req.body;
+  const data = event?.data || {};
+  if (event?.type === 'payment.succeeded') {
+    const stored = await db.one('SELECT booking_id FROM card_payments WHERE tracker_token=?', [data.tracker]);
+    if (stored && Number(data.metadata?.order_id) === Number(stored.booking_id)) {
+      await completeCardPayment(data.tracker, data.amount, data.currency, data.metadata.order_id);
+    }
+  } else if (event?.type === 'payment.failed' && data.tracker) {
+    await db.run("UPDATE card_payments SET status='failed',updated_at=CURRENT_TIMESTAMP WHERE tracker_token=? AND status='pending'", [data.tracker]);
+  }
+  res.sendStatus(200);
+});
+
 app.get('/api/health', async (_req, res) => {
   await db.one('SELECT 1 AS ok');
   res.json({ status: 'ok', database: db.isPostgres ? 'supabase-postgres' : 'local-sqlite' });
@@ -332,6 +462,7 @@ app.patch('/api/bookings/:id', requireRole('admin'), async (req, res) => {
   const booking = await db.one('SELECT * FROM bookings WHERE id=?', [id]);
   if (!booking) return res.status(404).json({ error: 'Booking not found.' });
   if (booking.status !== 'pending') return res.status(409).json({ error: 'Only pending bookings can be reviewed.' });
+  if (booking.payment_method === 'card') return res.status(409).json({ error: 'Card bookings are verified from Safepay payment confirmations.' });
   const cash = booking.sale_source === 'counter' && booking.payment_method === 'cash';
   if (status === 'approved' && !cash && booking.bank_match !== 'matched' && !text(req.body?.overrideReason, 250)) {
     return res.status(409).json({ error: 'The transaction does not match an imported bank record. A reason is required for manual approval.' });
@@ -531,10 +662,11 @@ app.post('/api/users/:id/revoke-cash-tickets', requireRole('admin'), async (req,
 app.use((error, _req, res, _next) => {
   console.error(error);
   const rawStatus = error.status || error.statusCode || 500;
-  const status = [400, 401, 403, 404, 409, 413, 429].includes(rawStatus) ? rawStatus : 500;
+  const status = [400, 401, 403, 404, 409, 413, 429, 503].includes(rawStatus) ? rawStatus : 500;
   const message = status === 413 ? 'Upload is too large. Keep the file under 3 MB and try again.'
     : status === 400 ? 'The request body must contain valid data.'
       : status === 409 ? 'The record changed or is no longer available.'
+        : status === 503 ? 'Card checkout is not configured. Add the Safepay sandbox environment variables.'
         : 'The request could not be completed. Please try again.';
   res.status(status).json({ error: message });
 });
