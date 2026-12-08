@@ -14,6 +14,7 @@ const PORT = Number(process.env.PORT) || 3000;
 let initialization;
 const loginFailures = new Map();
 const SESSION_TTL = 8 * 60 * 60 * 1000;
+const BUYER_SESSION_TTL = 30 * 24 * 60 * 60 * 1000;
 const DEFAULT_EVENTS = [
   ['rang','RANG-E-RAQS','Music','2026-12-12T18:30','Jinnah Auditorium',850,300,'NUST Dramatics Club','An evening where classical movement meets a new generation. Live performances, music, and a campus floor made for everyone.','Contact the organizer for verified payment details.'],
   ['mehfil','MEHFIL — E — SUKOON','Qawwali','2026-12-19T19:00','Parade Ground',1200,500,'Music Society NUST','A night of qawwali beneath the Islamabad sky. Gather with the campus community for powerful voices and timeless poetry.','Contact the organizer for verified payment details.'],
@@ -81,6 +82,29 @@ async function currentUser(req) {
   if (!token) return null;
   const session = await db.one('SELECT user_id FROM sessions WHERE token_hash=? AND expires_at>?', [digest(token), new Date().toISOString()]);
   return session ? getUserById(session.user_id) : null;
+}
+async function currentBuyer(req) {
+  const token = getCookie(req).cp_buyer_session;
+  if (!token) return null;
+  const row = await db.one(`SELECT b.id,b.email,b.full_name,b.cms_id,b.phone
+    FROM buyer_sessions s JOIN buyer_accounts b ON b.id=s.buyer_id
+    WHERE s.token_hash=? AND s.expires_at>? AND b.active=TRUE`, [digest(token), new Date().toISOString()]);
+  return row ? { id: Number(row.id), email: row.email, name: row.full_name, cmsId: row.cms_id, phone: row.phone } : null;
+}
+const requireBuyer = async (req, res, next) => {
+  try {
+    req.buyer = await currentBuyer(req);
+    if (!req.buyer) return res.status(401).json({ error: 'Sign in to your CampusPass account to continue.' });
+    next();
+  } catch (error) { next(error); }
+};
+async function startBuyerSession(res, buyer) {
+  const token = randomBytes(32).toString('base64url');
+  const expiresAt = new Date(Date.now() + BUYER_SESSION_TTL).toISOString();
+  await db.run('DELETE FROM buyer_sessions WHERE expires_at<=?', [new Date().toISOString()]);
+  await db.run('INSERT INTO buyer_sessions(token_hash,buyer_id,expires_at) VALUES(?,?,?)', [digest(token), buyer.id, expiresAt]);
+  const secure = process.env.NODE_ENV === 'production' ? '; Secure' : '';
+  res.setHeader('Set-Cookie', `cp_buyer_session=${encodeURIComponent(token)}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${BUYER_SESSION_TTL / 1000}${secure}`);
 }
 const requireRole = (...roles) => async (req, res, next) => {
   try {
@@ -222,21 +246,19 @@ async function completeCardPayment(tracker, amountMinor, currency, orderId) {
   return { found: true, status: current?.status === 'approved' ? 'paid' : 'pending', bookingId: Number(payment.booking_id) };
 }
 
-app.post('/api/card-checkouts', async (req, res) => {
-  const { eventId, name, cmsId, phone, email } = req.body || {};
-  if (!text(eventId, 80) || !text(name, 100) || !text(cmsId, 30) || !text(phone, 30) || !validEmail(email)) {
-    return res.status(400).json({ error: 'Enter a valid event, name, CMS ID, phone and email.' });
-  }
+app.post('/api/card-checkouts', requireBuyer, async (req, res) => {
+  const { eventId } = req.body || {};
+  const { name, cmsId, phone, email } = req.buyer;
+  if (!text(eventId, 80)) return res.status(400).json({ error: 'Choose a valid event.' });
   const client = safepayClient();
   const baseUrl = appBaseUrl(req);
-  const accessToken = newToken('CP-ACCESS');
   const transactionId = `SAFEPAY-${randomUUID()}`;
   const bookingId = await db.transaction(async tx => {
     const event = await tx.one("SELECT * FROM events WHERE id=? AND status='open'" + db.lockClause, [eventId]);
     if (!event) throw Object.assign(new Error('This event is not available for booking.'), { status: 404 });
     if (await remainingFor(eventId, tx) < 1) throw Object.assign(new Error('This event has sold out.'), { status: 409 });
-    const row = await tx.run(`INSERT INTO bookings(event_id,event_title,buyer_name,buyer_email,cms_id,phone,ticket_type,amount,transaction_id,buyer_token_hash,payment_method)
-      VALUES(?,?,?,?,?,?,?,?,?,?,?) RETURNING id`, [eventId, event.title, name.trim(), email.trim().toLowerCase(), cmsId.trim(), phone.trim(), 'Standard', Number(event.price), transactionId, digest(accessToken), 'card']);
+    const row = await tx.run(`INSERT INTO bookings(event_id,event_title,buyer_name,buyer_email,cms_id,phone,ticket_type,amount,transaction_id,buyer_account_id,payment_method)
+      VALUES(?,?,?,?,?,?,?,?,?,?,?) RETURNING id`, [eventId, event.title, name, email, cmsId, phone, 'Standard', Number(event.price), transactionId, req.buyer.id, 'card']);
     return Number(row.lastInsertRowid);
   });
   try {
@@ -257,17 +279,17 @@ app.post('/api/card-checkouts', async (req, res) => {
     const amount = await db.one('SELECT amount FROM bookings WHERE id=?', [bookingId]);
     await db.run(`INSERT INTO card_payments(tracker_token,booking_id,amount_minor,currency,status)
       VALUES(?,?,?,?, 'pending')`, [tracker, bookingId, Number(amount.amount) * 100, 'PKR']);
-    res.status(201).json({ checkoutUrl, tracker, accessToken, bookingId });
+    res.status(201).json({ checkoutUrl, tracker, bookingId });
   } catch (error) {
     await db.run("UPDATE bookings SET status='rejected',rejection_note='Card checkout could not be started' WHERE id=? AND status='pending'", [bookingId]).catch(() => {});
     throw error;
   }
 });
 
-app.get('/api/card-payments/:tracker', async (req, res) => {
+app.get('/api/card-payments/:tracker', requireBuyer, async (req, res) => {
   if (!/^track_[a-zA-Z0-9-]{20,100}$/.test(req.params.tracker)) return res.status(400).json({ error: 'Invalid payment reference.' });
   const payment = await db.one(`SELECT p.*, b.status AS booking_status FROM card_payments p
-    JOIN bookings b ON b.id=p.booking_id WHERE p.tracker_token=?`, [req.params.tracker]);
+    JOIN bookings b ON b.id=p.booking_id WHERE p.tracker_token=? AND b.buyer_account_id=?`, [req.params.tracker, req.buyer.id]);
   if (!payment) return res.status(404).json({ error: 'Payment session not found.' });
   if (payment.status !== 'paid') {
     const client = safepayClient();
@@ -339,6 +361,48 @@ app.post('/api/logout', async (req, res) => {
   const token = getCookie(req).cp_session;
   if (token) await db.run('DELETE FROM sessions WHERE token_hash=?', [digest(token)]);
   res.setHeader('Set-Cookie', 'cp_session=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0');
+  res.json({ ok: true });
+});
+app.post('/api/buyer/register', async (req, res) => {
+  const { email, password, fullName, cmsId, phone } = req.body || {};
+  const normalizedEmail = String(email || '').trim().toLowerCase();
+  if (!validEmail(normalizedEmail) || !text(fullName, 100) || !text(cmsId, 30) || !text(phone, 30) || typeof password !== 'string' || password.length < 12 || password.length > 200) {
+    return res.status(400).json({ error: 'Enter your name, valid email, CMS ID, phone number, and a password of at least 12 characters.' });
+  }
+  try {
+    const inserted = await db.run(`INSERT INTO buyer_accounts(email,full_name,cms_id,phone,password_hash)
+      VALUES(?,?,?,?,?) RETURNING id`, [normalizedEmail, fullName.trim(), cmsId.trim(), phone.trim(), passHash(password)]);
+    const buyer = { id: Number(inserted.lastInsertRowid), email: normalizedEmail, name: fullName.trim(), cmsId: cmsId.trim(), phone: phone.trim() };
+    await startBuyerSession(res, buyer);
+    res.status(201).json({ buyer });
+  } catch (error) {
+    if (isUniqueViolation(error)) return res.status(409).json({ error: 'An account with this email already exists. Sign in instead.' });
+    throw error;
+  }
+});
+app.post('/api/buyer/login', async (req, res) => {
+  const email = String(req.body?.email || '').trim().toLowerCase();
+  const password = req.body?.password;
+  const ip = req.ip || req.socket.remoteAddress;
+  const fail = loginFailures.get(`buyer:${ip}`) || { count: 0, until: 0 };
+  if (fail.until > Date.now()) return res.status(429).json({ error: 'Too many sign-in attempts. Wait 10 minutes and try again.' });
+  const row = await db.one('SELECT * FROM buyer_accounts WHERE email=? AND active=TRUE', [email]);
+  if (!row || typeof password !== 'string' || !verifyPassword(password, row.password_hash)) {
+    fail.count++;
+    if (fail.count >= 8) { fail.count = 0; fail.until = Date.now() + 10 * 60 * 1000; }
+    loginFailures.set(`buyer:${ip}`, fail);
+    return res.status(401).json({ error: 'Email or password is incorrect.' });
+  }
+  loginFailures.delete(`buyer:${ip}`);
+  const buyer = { id: Number(row.id), email: row.email, name: row.full_name, cmsId: row.cms_id, phone: row.phone };
+  await startBuyerSession(res, buyer);
+  res.json({ buyer });
+});
+app.get('/api/buyer/me', async (req, res) => res.json({ buyer: await currentBuyer(req) }));
+app.post('/api/buyer/logout', async (req, res) => {
+  const token = getCookie(req).cp_buyer_session;
+  if (token) await db.run('DELETE FROM buyer_sessions WHERE token_hash=?', [digest(token)]);
+  res.setHeader('Set-Cookie', 'cp_buyer_session=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0');
   res.json({ ok: true });
 });
 
@@ -415,11 +479,13 @@ function proofType(buffer) {
   if (buffer.subarray(0, 5).toString() === '%PDF-') return { extension: '.pdf', mime: 'application/pdf' };
   return null;
 }
-app.post('/api/bookings', proofUpload.single('proof'), async (req, res) => {
-  const { eventId, name, cmsId, phone, email, ticketType = 'Standard', transactionId } = req.body || {};
+app.post('/api/bookings', requireBuyer, proofUpload.single('proof'), async (req, res) => {
+  const { eventId, transactionId } = req.body || {};
+  const { name, cmsId, phone, email } = req.buyer;
+  const ticketType = 'Standard';
   const event = await db.one("SELECT * FROM events WHERE id=? AND status='open'", [eventId]);
-  if (!event || !text(name, 100) || !text(cmsId, 30) || !text(phone, 30) || !validEmail(email) || !['Standard', 'Student'].includes(ticketType) || !text(transactionId, 100)) {
-    return res.status(400).json({ error: 'Enter valid event, name, CMS ID, phone, email and transaction reference.' });
+  if (!event || !text(transactionId, 100)) {
+    return res.status(400).json({ error: 'Choose an available event and enter the payment transaction reference.' });
   }
   if (!req.file) return res.status(400).json({ error: 'Upload a payment screenshot as PNG, JPG or PDF (maximum 3 MB).' });
   const fileType = proofType(req.file.buffer);
@@ -434,17 +500,21 @@ app.post('/api/bookings', proofUpload.single('proof'), async (req, res) => {
       const lockedEvent = await tx.one("SELECT * FROM events WHERE id=? AND status='open'" + db.lockClause, [eventId]);
       if (!lockedEvent) throw Object.assign(new Error('Event not found.'), { status: 404 });
       if (await remainingFor(eventId, tx) < 1) throw Object.assign(new Error('This event has sold out.'), { status: 409 });
-      const result = await tx.run(`INSERT INTO bookings(event_id,event_title,buyer_name,buyer_email,cms_id,phone,ticket_type,amount,transaction_id,proof_name,buyer_token_hash)
-        VALUES(?,?,?,?,?,?,?,?,?,?,?) RETURNING id`, [eventId, lockedEvent.title, name.trim(), email.trim().toLowerCase(), cmsId.trim(), phone.trim(), ticketType, Number(lockedEvent.price), transactionId.trim(), filename, digest(accessToken)]);
+      const result = await tx.run(`INSERT INTO bookings(event_id,event_title,buyer_name,buyer_email,cms_id,phone,ticket_type,amount,transaction_id,proof_name,buyer_account_id)
+        VALUES(?,?,?,?,?,?,?,?,?,?,?) RETURNING id`, [eventId, lockedEvent.title, name, email, cmsId, phone, ticketType, Number(lockedEvent.price), transactionId.trim(), filename, req.buyer.id]);
       return Number(result.lastInsertRowid);
     });
-    res.status(201).json({ id: bookingId, status: 'pending', accessToken, message: 'Your ticket pass will be shared with you soon.' });
+    res.status(201).json({ id: bookingId, status: 'pending', message: 'Your booking was saved to your CampusPass account.' });
   } catch (error) {
     if (stored) await proofStorage.remove(filename).catch(() => {});
     if (isUniqueViolation(error)) return res.status(409).json({ error: 'That transaction ID has already been submitted.' });
     if (error.status === 409) return res.status(409).json({ error: error.message });
     throw error;
   }
+});
+app.get('/api/my-tickets', requireBuyer, async (req, res) => {
+  const rows = await db.many('SELECT * FROM bookings WHERE buyer_account_id=? ORDER BY id DESC', [req.buyer.id]);
+  res.json(rows.map(publicBooking));
 });
 app.post('/api/my-tickets', async (req, res) => {
   const keys = Array.isArray(req.body?.accessTokens) ? req.body.accessTokens.filter(x => typeof x === 'string' && x.length < 100).slice(0, 30) : [];
