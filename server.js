@@ -6,6 +6,7 @@ const multer = require('multer');
 const nodemailer = require('nodemailer');
 const QRCode = require('qrcode');
 const Safepay = require('@sfpy/node-core');
+const { createClient } = require('@supabase/supabase-js');
 const db = require('./lib/database');
 const proofStorage = require('./lib/proof-storage');
 
@@ -15,6 +16,9 @@ let initialization;
 const loginFailures = new Map();
 const SESSION_TTL = 8 * 60 * 60 * 1000;
 const BUYER_SESSION_TTL = 30 * 24 * 60 * 60 * 1000;
+const supabaseAuth = process.env.SUPABASE_URL && process.env.SUPABASE_SECRET_KEY
+  ? createClient(process.env.SUPABASE_URL, process.env.SUPABASE_SECRET_KEY, { auth: { persistSession: false, autoRefreshToken: false } })
+  : null;
 const DEFAULT_EVENTS = [
   ['rang','RANG-E-RAQS','Music','2026-12-12T18:30','Jinnah Auditorium',850,300,'NUST Dramatics Club','An evening where classical movement meets a new generation. Live performances, music, and a campus floor made for everyone.','Contact the organizer for verified payment details.'],
   ['mehfil','MEHFIL — E — SUKOON','Qawwali','2026-12-19T19:00','Parade Ground',1200,500,'Music Society NUST','A night of qawwali beneath the Islamabad sky. Gather with the campus community for powerful voices and timeless poetry.','Contact the organizer for verified payment details.'],
@@ -156,11 +160,15 @@ app.get('/', async (_req, res) => {
   const file = await fs.readFile(path.join(__dirname, 'views', 'index.html'), 'utf8');
   const rows = await db.many("SELECT * FROM events WHERE status='open' ORDER BY starts_at");
   const initial = await decorateEvents(rows);
-  const bootstrap = `<script>window.CAMPUSPASS_BOOTSTRAP_EVENTS=${JSON.stringify(initial).replace(/</g, '\\u003c')};</script>`;
+  const publicAuth = process.env.SUPABASE_URL && (process.env.SUPABASE_PUBLISHABLE_KEY || process.env.SUPABASE_ANON_KEY)
+    ? { url: process.env.SUPABASE_URL, key: process.env.SUPABASE_PUBLISHABLE_KEY || process.env.SUPABASE_ANON_KEY }
+    : null;
+  const bootstrap = `<script>window.CAMPUSPASS_BOOTSTRAP_EVENTS=${JSON.stringify(initial).replace(/</g, '\\u003c')};window.CAMPUSPASS_AUTH=${JSON.stringify(publicAuth).replace(/</g, '\\u003c')};</script>${publicAuth ? '<script src="/vendor/supabase/supabase.js" defer></script>' : ''}`;
   res.type('html').send(file.replace('<!-- CAMPUSPASS_BOOTSTRAP -->', bootstrap));
 });
 app.use(express.static(path.join(__dirname, 'public'), { maxAge: '1h' }));
 app.use('/vendor', express.static(path.join(__dirname, 'node_modules', 'html5-qrcode'), { maxAge: '1d' }));
+app.use('/vendor/supabase', express.static(path.join(__dirname, 'node_modules', '@supabase', 'supabase-js', 'dist', 'umd'), { maxAge: '1d' }));
 
 async function deliverTicket(booking, token, isRejection = false) {
   if (!process.env.SMTP_HOST || !process.env.SMTP_FROM) return 'not-configured';
@@ -395,6 +403,47 @@ app.post('/api/buyer/login', async (req, res) => {
   }
   loginFailures.delete(`buyer:${ip}`);
   const buyer = { id: Number(row.id), email: row.email, name: row.full_name, cmsId: row.cms_id, phone: row.phone };
+  await startBuyerSession(res, buyer);
+  res.json({ buyer });
+});
+app.post('/api/buyer/google', async (req, res) => {
+  if (!supabaseAuth) return res.status(503).json({ error: 'Google sign-in is not configured yet. Set the Supabase URL and server secret key.' });
+  const accessToken = req.body?.accessToken;
+  if (typeof accessToken !== 'string' || accessToken.length > 8192) return res.status(400).json({ error: 'Google sign-in session is missing. Please try again.' });
+  const { data, error } = await supabaseAuth.auth.getUser(accessToken);
+  const user = data?.user;
+  const providers = user?.app_metadata?.providers || [user?.app_metadata?.provider];
+  if (error || !user?.email || !user.email_confirmed_at || !providers.includes('google')) {
+    return res.status(401).json({ error: 'Could not verify your Google account. Please try signing in again.' });
+  }
+
+  const email = user.email.trim().toLowerCase();
+  let existing = await db.one('SELECT * FROM buyer_accounts WHERE email=?', [email]);
+  if (existing && !existing.active) return res.status(403).json({ error: 'This CampusPass account is disabled. Contact the event team.' });
+  if (!existing && (!text(req.body?.cmsId, 30) || !text(req.body?.phone, 30))) {
+    return res.json({ needsProfile: true, profile: {
+      email,
+      fullName: String(user.user_metadata?.full_name || user.user_metadata?.name || '').trim().slice(0, 100)
+    } });
+  }
+
+  if (!existing) {
+    const fullName = String(req.body?.fullName || user.user_metadata?.full_name || user.user_metadata?.name || '').trim();
+    if (!text(fullName, 100) || !text(req.body?.cmsId, 30) || !text(req.body?.phone, 30)) {
+      return res.status(400).json({ error: 'Enter your full name, NUST CMS ID, and phone number to finish creating your account.' });
+    }
+    try {
+      const inserted = await db.run(`INSERT INTO buyer_accounts(email,full_name,cms_id,phone,password_hash)
+        VALUES(?,?,?,?,?) RETURNING id`, [email, fullName, req.body.cmsId.trim(), req.body.phone.trim(), passHash(randomBytes(48).toString('hex'))]);
+      existing = { id: inserted.lastInsertRowid, email, full_name: fullName, cms_id: req.body.cmsId.trim(), phone: req.body.phone.trim(), active: true };
+    } catch (insertError) {
+      if (!isUniqueViolation(insertError)) throw insertError;
+      existing = await db.one('SELECT * FROM buyer_accounts WHERE email=? AND active=TRUE', [email]);
+      if (!existing) return res.status(409).json({ error: 'A CampusPass account with this email already exists. Sign in again.' });
+    }
+  }
+
+  const buyer = { id: Number(existing.id), email: existing.email, name: existing.full_name, cmsId: existing.cms_id, phone: existing.phone };
   await startBuyerSession(res, buyer);
   res.json({ buyer });
 });
