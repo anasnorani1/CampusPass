@@ -2,6 +2,7 @@
 
 CampusPass is a NUST event discovery and verified-entry project. It includes a responsive browser application, an Express API, SQLite for local development, and optional Supabase Postgres and private Storage for hosted persistence. The implemented workflow covers public event discovery, buyer account sign-up and sign-in, account-linked bookings and ticket dashboards, payment review, Safepay card checkout, staff operations, counter sales, and gate QR validation.
 
+
 ## Run locally
 
 Requirements: Node.js 22.5 or newer (for the built-in `node:sqlite` module).
