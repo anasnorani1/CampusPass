@@ -91,3 +91,18 @@ body{overflow-x:hidden}.poster-copy{display:inline-block;max-width:90%;padding:1
   .why,.why::after{transition:none}
   .why:hover,.why:focus-visible,.button:focus-visible,.nav-cta:focus-visible{transform:none;box-shadow:none}
 }
+
+
+/* Contact page */
+.contact-section{padding-top:52px}
+.contact-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));border-top:var(--line);border-left:var(--line)}
+.contact-card{min-width:0;min-height:245px;padding:22px;border-right:var(--line);border-bottom:var(--line);display:flex;flex-direction:column;align-items:flex-start;justify-content:space-between;transition:background-color .2s ease,color .2s ease}
+.contact-card .eyebrow{font-size:9px}
+.contact-card h2{margin:20px 0;font:clamp(28px,4vw,48px)/1 var(--display)}
+.contact-card>a{display:flex;align-items:center;justify-content:space-between;gap:14px;width:100%;font:clamp(14px,1.5vw,19px) var(--mono);overflow-wrap:anywhere}
+.contact-card>a span{flex:none;font-size:20px}
+.contact-card:focus-within{background:var(--red);color:var(--ink)}
+.contact-card>a:hover{text-decoration:underline;text-decoration-thickness:2px;text-underline-offset:4px}
+.contact-note{margin:30px 0 22px;max-width:540px;line-height:1.6}
+@media(max-width:900px){.contact-grid{grid-template-columns:1fr 1fr}.contact-card:last-child{grid-column:1/-1}}
+@media(max-width:650px){.contact-grid{grid-template-columns:1fr}.contact-card:last-child{grid-column:auto}.contact-card{min-height:205px;padding:18px}.contact-card>a{font-size:15px}}
